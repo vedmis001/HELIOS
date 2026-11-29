@@ -29,7 +29,7 @@ SCENARIO_TOOL_SCHEMA: Dict[str, Any] = {
     "name": "configure_cosim_scenario",
     "description": (
         "Produce a validated JSON configuration for the HELICS EMT/TS "
-        "co-simulation with learned adaptive stepping and optional TSAOpt backend."
+        "co-simulation with learned adaptive stepping."
     ),
     "input_schema": {
         "type": "object",
@@ -37,12 +37,8 @@ SCENARIO_TOOL_SCHEMA: Dict[str, Any] = {
             "scenario_name": {"type": "string"},
             "backend": {
                 "type": "string",
-                "enum": ["synthetic", "tsaopt", "psse"],
+                "enum": ["synthetic", "psse", "stiff"],
                 "description": "Transient stability solver backend.",
-            },
-            "testcase": {
-                "type": "string",
-                "description": "Optional path to .xlsx testcase when backend='tsaopt' (e.g., testcases/ieee14_loadstep.xlsx).",
             },
             "use_tx_stepping": {"type": "boolean"},
             "sim_time_s": {"type": "number", "minimum": 0.2, "maximum": 60.0},
@@ -180,10 +176,10 @@ def nl_to_scenario_local(prompt: str) -> Dict[str, Any]:
     text = prompt.lower()
 
     backend = "synthetic"
-    if "tsaopt" in text:
-        backend = "tsaopt"
-    elif "psse" in text or "pss/e" in text:
+    if "psse" in text or "pss/e" in text:
         backend = "psse"
+    elif "stiff" in text or "infinite" in text:
+        backend = "stiff"
 
     profile = "datacenter_vfd"
     if "inverter" in text or "gfl" in text:

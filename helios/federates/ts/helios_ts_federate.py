@@ -4,7 +4,7 @@ helios_ts_federate.py
 HELIOS Co-Simulation — Adaptive Transient Stability (TS) Federate
 
 Integrates:
-  - Pluggable TS backend (`tsaopt`, `psse`, or `synthetic` trapezoidal DAE)
+  - Pluggable TS backend (`psse`, `synthetic` trapezoidal DAE, or `stiff`)
   - Online RLS boundary surrogate + epistemic uncertainty gating (`BoundarySurrogateRLS`)
   - Learned derivative-free variable timestep policy (`AdaptiveStepPolicy`)
   - Synchronized HELICS publications (`boundary_V_mag`, `boundary_V_angle`,

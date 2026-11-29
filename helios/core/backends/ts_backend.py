@@ -4,12 +4,11 @@ ts_backend.py
 Transient Stability (TS) backend abstraction for HELICS co-simulation.
 
 Provides a unified single-step interface for:
-  1. TSAOptBackend: Wraps tsaopt's `solve_ts_single_step` (trapezoidal DAE
-     solver) and `model_dict`/`ix_dict` structures.
-  2. PSSEBackend: Wraps PSS/E (`psspy`) from `helios_psse_federate.py`.
-  3. SyntheticGridBackend: Built-in pure-NumPy/SciPy trapezoidal DAE test
+  1. PSSEBackend: Wraps Siemens PSS/E (`psspy`) from `helios_psse_federate.py`.
+  2. SyntheticGridBackend: Built-in pure-NumPy/SciPy trapezoidal DAE test
      grid (synchronous machine + AVR + boundary bus + fault shunt) for rapid
-     validation and scheduler benchmarking without PSS/E or full tsaopt data.
+     validation and scheduler benchmarking without a live PSS/E license.
+  3. StiffGridBackend: Infinite-bus / stiff-source baseline ("No PSS/E TS").
 ═══════════════════════════════════════════════════════════════════════════════
 """
 
@@ -59,224 +58,6 @@ class TSBackend(ABC):
 
     def finalize(self) -> None:
         """Optional cleanup hook."""
-
-
-class TSAOptBackend(TSBackend):
-    """Adapter around `tsaopt.scripts.solvers.transient_stability.solve_ts_single_step`.
-
-    Requires the full `tsaopt` runtime (`settings`, `scripts.stamps_and_residues`,
-    `scripts.event_state_manager`, `models.BaseDevice`, `models.simulation`, etc.)
-    and a pre-built or case-loaded `(model_dict, ix_dict, V0)`.
-    """
-
-    def __init__(
-        self,
-        tsaopt_root: Optional[str] = None,
-        model_dict: Optional[Dict[str, Any]] = None,
-        ix_dict: Optional[Dict[str, Any]] = None,
-        V0: Optional[np.ndarray] = None,
-    ):
-        self.tsaopt_root = tsaopt_root or str(Path(__file__).resolve().parents[3] / "tsaopt")
-        self.model_dict = model_dict
-        self.ix_dict = ix_dict
-        self.V_curr = V0.copy() if V0 is not None else None
-        self.Ypf = None
-        self.boundary_bus_str = "5385"
-        self.boundary_bus_idx = 0
-        self.boundary_load_mask = None
-        self.s_base_mva = 100.0
-        self._solve_step_fn = None
-        self._set_topology_fn = None
-        self._get_event_times_fn = None
-
-    def _ensure_imports(self):
-        if self.tsaopt_root not in sys.path:
-            sys.path.insert(0, self.tsaopt_root)
-        try:
-            from scripts.solvers.transient_stability import solve_ts_single_step
-            from scripts.stamps_and_residues.transient import generate_Ypf_ts
-            from scripts.event_state_manager import (
-                initialize_event_state,
-                set_topology_at_time,
-                get_event_times,
-            )
-        except ImportError as exc:
-            raise RuntimeError(
-                "TSAOptBackend requires the remaining tsaopt runtime modules "
-                "(settings.py, models/BaseDevice.py, models/simulation/*, "
-                "models/variables/*, scripts/stamps_and_residues/*, "
-                "scripts/event_state_manager.py, scripts/index_assignment.py, "
-                "scripts/limiting/*). Missing import: " + str(exc)
-            ) from exc
-
-        self._solve_step_fn = solve_ts_single_step
-        self._generate_Ypf_fn = generate_Ypf_ts
-        self._init_events_fn = initialize_event_state
-        self._set_topology_fn = set_topology_at_time
-        self._get_event_times_fn = get_event_times
-
-    def _load_testcase(self, scenario: Dict[str, Any]) -> None:
-        """Load and initialize a tsaopt testcase following `entrypoints/run_ts.py`."""
-        testcase = scenario.get("testcase")
-        if not testcase:
-            raise RuntimeError(
-                "TSAOptBackend requires either pre-built (model_dict, ix_dict, V0) "
-                "or scenario['testcase'] pointing to an .xlsx case file."
-            )
-        from os import path
-        from parsers.parse_tsa import parse_tsa
-        from models.prepare_models import prepare_models, check_for_duplicate_pv
-        from scripts.index_assignment import (
-            assign_indices_ts,
-            link_indices,
-            check_for_unassigned_indices,
-        )
-        from scripts.compile_sympy import compile_sympy
-        from scripts.initialization.ts_init import solve_init
-        from settings import ts_settings
-
-        ts_settings.case_name = path.splitext(path.basename(testcase))[0]
-        ts_settings.track_all_rotor_angle_diffs = bool(scenario.get("track_rotor_spread", True))
-        data_dict = parse_tsa(testcase)
-        model_dict = prepare_models(data_dict, pv_nodyn_model=scenario.get("pv_nodyn_model", "pv"))
-        model_dict["bus"].define_soft_voltage_limits()
-        ix_dict = assign_indices_ts(model_dict)
-        link_indices(model_dict, ix_dict)
-        check_for_duplicate_pv(model_dict)
-        bad_vars = check_for_unassigned_indices(model_dict)
-        if bad_vars:
-            raise RuntimeError(f"Unassigned tsaopt indices: {bad_vars}")
-
-        compile_sympy(model_dict, ix_dict, opt=False)
-        ts_load_model = "constant_p" if scenario.get("constant_p", False) else "constant_impedance"
-        V0 = solve_init(
-            model_dict,
-            ix_dict,
-            ts_load_model=ts_load_model,
-            use_tx_stepping=bool(scenario.get("use_tx_stepping", False)),
-        )
-        self.model_dict = model_dict
-        self.ix_dict = ix_dict
-        self.V_curr = V0.copy()
-
-    def initialize(self, scenario: Dict[str, Any]) -> TSStepResult:
-        self._ensure_imports()
-        if self.model_dict is None or self.ix_dict is None or self.V_curr is None:
-            self._load_testcase(scenario)
-
-        self.boundary_bus_str = str(scenario.get("boundary_bus", "5385"))
-        self.s_base_mva = float(scenario.get("s_base_mva", 100.0))
-
-        bus = self.model_dict["bus"]
-        matches = np.where(bus.idx == self.boundary_bus_str)[0]
-        self.boundary_bus_idx = int(matches[0]) if len(matches) > 0 else 0
-
-        if "pq" in self.model_dict:
-            pq_dev = self.model_dict["pq"]
-            mask = pq_dev.bus == self.boundary_bus_str
-            if np.any(mask):
-                # Ensure the co-simulated boundary load tracks dynamic P/Q injections
-                # from PSCAD/surrogate via constant-P terms while leaving other buses untouched.
-                pq_dev.k_pow_P[mask] = 1.0
-                pq_dev.k_pow_Q[mask] = 1.0
-                pq_dev.G_zip[mask] = 0.0
-                pq_dev.B_zip[mask] = 0.0
-                pq_dev.Ir_zip[mask] = 0.0
-                pq_dev.Ii_zip[mask] = 0.0
-                self.boundary_load_mask = mask
-
-        if "event_queue" not in self.model_dict:
-            self._init_events_fn(self.model_dict, t0=0.0)
-        else:
-            self._set_topology_fn(self.model_dict, 0.0)
-
-        self.Ypf = self._generate_Ypf_fn(
-            self.V_curr[: self.ix_dict["n_alg"]],
-            self.model_dict,
-            self.ix_dict["n_eq"],
-        )
-        return self._extract_result(t_s=0.0, converged=True, event_active=False)
-
-    def apply_boundary_load(self, p_mw: float, q_mvar: float) -> None:
-        if "pq" in self.model_dict and self.boundary_load_mask is not None and np.any(self.boundary_load_mask):
-            pq_dev = self.model_dict["pq"]
-            n_match = int(np.sum(self.boundary_load_mask))
-            pq_dev.p[self.boundary_load_mask] = (p_mw / self.s_base_mva) / n_match
-            pq_dev.q[self.boundary_load_mask] = (q_mvar / self.s_base_mva) / n_match
-
-    def step(self, t_target: float, dt: float) -> TSStepResult:
-        events_applied, _ = self._set_topology_fn(self.model_dict, t_target)
-        self.Ypf = self._generate_Ypf_fn(
-            self.V_curr[: self.ix_dict["n_alg"]],
-            self.model_dict,
-            self.ix_dict["n_eq"],
-        )
-
-        # Sub-step internally if Newton struggles at a large adaptive exchange dt
-        V_next, ok = self._solve_step_fn(
-            self.model_dict, self.ix_dict, self.V_curr, t_target, dt, self.Ypf
-        )
-        if not ok:
-            n_sub = 4
-            sub_dt = dt / n_sub
-            V_tmp = self.V_curr.copy()
-            t_cur = t_target - dt
-            for _ in range(n_sub):
-                t_cur += sub_dt
-                self._set_topology_fn(self.model_dict, t_cur)
-                V_tmp, ok = self._solve_step_fn(
-                    self.model_dict, self.ix_dict, V_tmp, t_cur, sub_dt, self.Ypf
-                )
-                if not ok:
-                    break
-            V_next = V_tmp
-
-        if ok:
-            bus = self.model_dict["bus"]
-            if "theta" in bus.alg_vars:
-                theta = V_next[bus.theta.i]
-                V_next[bus.theta.i] = (theta + math.pi) % (2 * math.pi) - math.pi
-            for ctrl in self.model_dict.get("controllers", []):
-                ctrl.update_timer_blocks(V_next, t_target)
-            self.V_curr = V_next
-
-        return self._extract_result(
-            t_s=t_target,
-            converged=ok,
-            event_active=len(events_applied) > 0,
-        )
-
-    def get_event_times(self) -> List[float]:
-        if self._get_event_times_fn is None or self.model_dict is None:
-            return []
-        return [float(x) for x in self._get_event_times_fn(self.model_dict, 0.0, 1e6)]
-
-    def _extract_result(self, t_s: float, converged: bool, event_active: bool) -> TSStepResult:
-        bus = self.model_dict["bus"]
-        vr = float(self.V_curr[bus.Vr.i[self.boundary_bus_idx]])
-        vi = float(self.V_curr[bus.Vi.i[self.boundary_bus_idx]])
-        v_mag = math.hypot(vr, vi)
-        v_ang_deg = math.degrees(math.atan2(vi, vr))
-        vmag_all = np.hypot(self.V_curr[bus.Vr.i], self.V_curr[bus.Vi.i])
-        spread = 0.0
-        if "rotor_angle_diffs" in self.model_dict:
-            spread = float(np.max(np.abs(self.V_curr[self.model_dict["rotor_angle_diffs"].delta_spread.i])))
-        freq_hz = 60.0
-        for key in ("genrou", "gencls", "simplesg"):
-            if key in self.model_dict and hasattr(self.model_dict[key], "omega"):
-                omega = float(np.mean(self.V_curr[self.model_dict[key].omega.i]))
-                freq_hz = 60.0 * omega
-                break
-        return TSStepResult(
-            t_s=t_s,
-            v_mag_pu=v_mag,
-            v_angle_deg=v_ang_deg,
-            freq_hz=freq_hz,
-            min_bus_v_pu=float(np.min(vmag_all)),
-            max_rotor_spread_rad=spread,
-            converged=converged,
-            event_active=event_active,
-        )
 
 
 class PSSEBackend(TSBackend):
@@ -593,12 +374,10 @@ class StiffGridBackend(TSBackend):
 def create_ts_backend(name: str, **kwargs) -> TSBackend:
     """Factory returning the requested TS solver backend."""
     key = name.lower().strip()
-    if key == "tsaopt":
-        return TSAOptBackend(**kwargs)
     if key == "psse":
         return PSSEBackend()
     if key in ("synthetic", "test"):
         return SyntheticGridBackend()
     if key in ("stiff", "no_ts", "infinite_bus"):
         return StiffGridBackend()
-    raise ValueError(f"Unknown TS backend '{name}'. Expected: tsaopt, psse, synthetic, stiff.")
+    raise ValueError(f"Unknown TS backend '{name}'. Expected: psse, synthetic, stiff.")

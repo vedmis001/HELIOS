@@ -23,7 +23,7 @@ helios_cosim/
 │   │   ├── scheduler/
 │   │   │   └── learned_scheduler.py           # Adaptive time-step controller & online RLS surrogate
 │   │   ├── backends/
-│   │   │   └── ts_backend.py                  # Pluggable TS backends (PSSE, TSAOpt, Synthetic, Stiff)
+│   │   │   └── ts_backend.py                  # Pluggable TS backends (PSSE, Synthetic, Stiff)
 │   │   └── nl_engine/
 │   │       └── claude_nl_engine.py            # Natural-language scenario configuration engine
 │   ├── federates/
@@ -31,7 +31,7 @@ helios_cosim/
 │   │   │   └── helios_broker.py               # Standalone HELICS broker launcher
 │   │   ├── ts/
 │   │   │   ├── helios_psse_federate.py        # Siemens PSS/E TS federate (ACTIVSg2000 Bus 5385)
-│   │   │   └── helios_ts_federate.py          # Generic TS federate (Synthetic, TSAOpt, Stiff)
+│   │   │   └── helios_ts_federate.py          # Generic TS federate (PSSE, Synthetic, Stiff)
 │   │   └── emt/
 │   │       └── helios_pscad_federate.py       # PSCAD EMT federate (ComFab socket + datacenter model)
 │   ├── runners/
@@ -48,41 +48,32 @@ helios_cosim/
 │       ├── data/                              # Benchmark timeseries outputs (.json)
 │       └── logs/                              # Saved federate telemetry logs
 │
-├── component_sim/                             # 2. Standalone EMT Component Simulator & PSCAD Validation
-│   ├── README.md                              # Component simulator quick-start guide
-│   ├── run.py                                 # CLI entry point for JSON-configured EMT simulations
-│   ├── core/                                  # Sparse Modified Nodal Analysis (MNA) & adaptive stepping
-│   │   ├── circuit.py                         # Netlist parser & element registry
-│   │   ├── elements.py                        # Fundamental R, L, C, and independent source stamps
-│   │   ├── simulator.py                       # Implicit trapezoidal / BE time-domain solver
-│   │   ├── sparse.py                          # Sparse linear system solver
-│   │   └── adaptive.py                        # Fixed, PSCAD-style LTE, and agentic Claude controllers
-│   ├── components/                            # Physics-based power-system & datacenter component models
-│   │   ├── transformer.py                     # Coupled magnetic transformer model
-│   │   ├── battery.py                         # Energy storage / UPS battery model
-│   │   ├── buckboost.py                       # Switched DC-DC buck-boost converter model
-│   │   └── machine.py                         # Induction machine model
-│   ├── configs/                               # Ready-to-run JSON testbeds (RC, RL, RLC, UPS slice, etc.)
-│   ├── tests/                                 # Unit tests & adaptive stepping benchmarks
-│   ├── validation/                            # Ground-truth PSCAD comparison & figure generation
-│   │   ├── compare_pscad.py                   # Compares Python EMT traces against PSCAD .psout / .out
-│   │   └── generate_slide_figures.py          # Generates publication/presentation validation figures
-│   └── results/
-│       ├── data/                              # Saved validation CSV traces
-│       └── figures/
-│           ├── components/                    # Per-component verification waveforms
-│           ├── benchmarks/                    # Adaptive vs. fixed stepping benchmark plots
-│           └── slides/                        # Presentation & paper figures
-│
-└── tsaopt/                                    # 3. Differentiable Transient Stability & Optimization
-    ├── tsaopt.py                              # CLI entry point (simulate, optimize-direct, optimize-modular)
-    ├── models/
-    │   ├── dynamic/                           # Synchronous machines, exciters, governors, controllers
-    │   └── static/                            # Buses, lines, transformers, loads
-    └── scripts/
-        ├── compile_sympy.py                   # Symbolic Jacobian & residual compiler
-        ├── timestep_control.py                # Adaptive TS timestep logic
-        └── solvers/                           # Implicit DAE numerical solvers
+└── component_sim/                             # 2. Standalone EMT Component Simulator & PSCAD Validation
+    ├── README.md                              # Component simulator quick-start guide
+    ├── run.py                                 # CLI entry point for JSON-configured EMT simulations
+    ├── core/                                  # Sparse Modified Nodal Analysis (MNA) & adaptive stepping
+    │   ├── circuit.py                         # Netlist parser & element registry
+    │   ├── elements.py                        # Fundamental R, L, C, and independent source stamps
+    │   ├── simulator.py                       # Implicit trapezoidal / BE time-domain solver
+    │   ├── sparse.py                          # Sparse linear system solver
+    │   └── adaptive.py                        # Fixed, PSCAD-style LTE, and agentic Claude controllers
+    ├── components/                            # Physics-based power-system & datacenter component models
+    │   ├── transformer.py                     # Coupled magnetic transformer model
+    │   ├── battery.py                         # Energy storage / UPS battery model
+    │   ├── buckboost.py                       # Switched DC-DC buck-boost converter model
+    │   └── machine.py                         # Induction machine model
+    ├── configs/                               # Ready-to-run JSON testbeds (RC, RL, RLC, UPS slice, etc.)
+    ├── tests/                                 # Unit tests & adaptive stepping benchmarks
+    ├── validation/                            # Ground-truth PSCAD comparison & figure generation
+    │   ├── compare_pscad.py                   # Compares Python EMT traces against PSCAD .psout / .out
+    │   └── generate_slide_figures.py          # Generates publication/presentation validation figures
+    └── results/
+        ├── README.md                          # Guide to component traces & figures
+        ├── data/                              # Saved validation CSV traces
+        └── figures/
+            ├── components/                    # Per-component verification waveforms
+            ├── benchmarks/                    # Adaptive vs. fixed stepping benchmark plots
+            └── slides/                        # Presentation & paper figures
 ```
 
 ---
@@ -99,9 +90,6 @@ helios_cosim/
    - Provides a lightweight, transparent Python MNA circuit solver to prototype and validate individual datacenter/grid components (transformers, UPS slices, buck-boost converters, batteries, induction machines).
    - Includes automated validation utilities (`component_sim/validation/compare_pscad.py`) to compute RMSE / max error against PSCAD `.psout` and legacy `.inf`/`.out` ground-truth traces.
    - Supports fixed stepping, Local Truncation Error (LTE) adaptive stepping, and LLM-guided (`claude`) adaptive stepping.
-
-3. **Transient Stability Solver & Optimizer (`tsaopt/`)**
-   - SymPy-based symbolic power system DAE solver and trajectory optimization framework that can run standalone or serve as an open-source TS backend inside HELIOS without requiring a commercial PSS/E license.
 
 ---
 
@@ -152,14 +140,6 @@ python run.py --config configs/ups_slice_test.json --mode pscad --plot
 
 # Compare Python EMT traces against PSCAD output
 python validation/compare_pscad.py --pscad path/to/case.psout --sim results/data/ups_slice.csv
-```
-
----
-
-### 3. Run the `tsaopt` Transient Stability Solver
-```bash
-cd tsaopt
-python tsaopt.py simulate --help
 ```
 
 ---
