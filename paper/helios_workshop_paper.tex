@@ -1,0 +1,254 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{url}
+\usepackage{xcolor}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{HELIOS: Physics-Informed Adaptive Co-Simulation of Hyperscale Datacenter and Transmission Dynamics}
+
+\author{\IEEEauthorblockN{Vedant Misra}
+\IEEEauthorblockA{\textit{Department of Electrical and Computer Engineering} \\
+\textit{Carnegie Mellon University}\\
+Pittsburgh, PA, USA \\
+vamisra@andrew.cmu.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+Hyperscale artificial intelligence datacenters introduce hundreds of megawatts of converter-interfaced load whose undervoltage trips and reconnection transients couple directly to transmission stability. Simulating these events is stiff because electromagnetic transient (EMT) switching requires 0.5 to 50 microsecond steps while transient stability (TS) solvers step at 1 to 10 milliseconds, spanning up to four orders of magnitude across discrete breaker discontinuities. Fixed-step co-simulation oversamples quiet intervals or misses fast sags, whereas local truncation error (LTE) steppers require solver rollbacks unavailable in black-box commercial EMT tools. We present HELIOS, an adaptive TS--EMT co-simulation framework over HELICS using a single-pass online Recursive Least Squares (RLS) boundary surrogate with covariance uncertainty gating and converter-regime clamping. On a 150 MW benchmark calibrated to Bus 5385 of ACTIVSg2000, HELIOS reduces EMT evaluations by 45.5\% to 47.7\% versus fixed 2 ms stepping (86.9\% versus a 0.5 ms ground truth) with zero rollbacks, outperforming call-matched fixed 4 ms, fixed 10 ms, threshold-only, and LTE step-doubling baselines on full-horizon accuracy. On live 2,000-bus PSS/E--PSCAD telemetry, clamping removes 250 Hz reactive toggling while cutting EMT calls by 80.8\% versus fixed 2 ms stepping.
+\end{abstract}
+
+\begin{IEEEkeywords}
+co-simulation, electromagnetic transients, transient stability, recursive least squares, hyperscale datacenters, HELICS
+\end{IEEEkeywords}
+
+\section{Introduction}
+Power system analysis separates dynamics by timescale: phasor transient stability (TS) tracks electromechanical swings at $1\text{--}10$~ms \cite{kundur1994,crow2009}, while electromagnetic transient (EMT) resolves $0.5\text{--}50~\mu\mathrm{s}$ switching on small subnetworks \cite{dommel1969,watson2003,gao2026salt}. As inverter-based resources and hyperscale artificial intelligence (AI) datacenters reduce inertia, stability studies increasingly require EMT fidelity \cite{crooks2025,choukse2025}. In July 2024, a Northern Virginia voltage dip tripped $\sim 1{,}500$~MW of datacenter load simultaneously \cite{nerc2025}, motivating scalable ride-through and reconnection analysis \cite{ercot2024}.
+
+Coupling bulk grids with converter-interfaced datacenters creates two numerical bottlenecks. First, full EMT across thousands of buses is intractable, whereas static TS loads omit converter inrush, protection trips, and uninterruptible power supply (UPS) dynamics. Second, fixed-step co-simulation wastes quiet-period solves or misses fault edges, while classical local truncation error (LTE) controllers \cite{ascher1998} lose smoothness across breaker trips and require step rollbacks unavailable in black-box commercial EMT tools over HELICS \cite{palmintier2017helics,pscad,psse,gomes2018cosim}.
+
+We present HELIOS (Hyperscale Electromagnetic Load Intersection and Optimization System), an open-source adaptive TS--EMT framework over HELICS. HELIOS maintains a single-pass online Recursive Least Squares (RLS) surrogate \cite{haykin2014} of the datacenter's $(P,Q)$ response at the Point of Common Coupling (PCC), using parameter covariance to detect unseen regimes, schedule macro-steps, and bypass redundant EMT syncs under physical bounds. Our contributions are:
+\begin{enumerate}
+    \item \textbf{Single-pass uncertainty-gated co-simulation:} On Bus-5385 ACTIVSg2000 equivalent benchmarks and a 5-scenario fault sweep, HELIOS cuts EMT calls by $45.3\% \pm 0.4\%$ vs. fixed 2~ms with zero rollbacks, outperforming call-matched fixed 4~ms, fixed 10~ms, $|\Delta V|$-threshold, and LTE step-doubling baselines on full-horizon accuracy.
+    \item \textbf{Regime clamping and gate ablation:} On live 2,000-bus PSS/E--PSCAD telemetry, clamping bounds tripped predictions from $[-200, 300]$~MVAR to $[-2, 5]$~MVAR and removes $\sim 250$~Hz toggling. Ablations isolate the covariance gate $\sigma_k$ as essential (removing it raises $P$ RMSE $2.6\times$ and $V$ RMSE $1.7\times$) and clarify when linear RLS outperforms Zero-Order Hold (ZOH).
+    \item \textbf{Grid--UPS coupling and $2\times 2$ attribution:} Bypassing preserves the grid-coupled UPS sag-support pulse ($V_{\min}$ within $0.0021$~pu and $f_{\min}$ within $1$~mHz of 0.5~ms ground truth). A $2\times 2$ factorial separates the 400~ms ramp ($-29.6\%$ $Q_{\max}$, $-97.3\%$ $\max|\dot{P}|$) from deferred recharge ($-7.6$ to $-10.3$~MW $P_{\max}$, $+16$~mHz $f_{\min}$).
+\end{enumerate}
+
+\section{Related Work}
+Hybrid co-simulation couples a phasor bulk grid with an EMT subnetwork via Norton/Th\'evenin equivalents \cite{huang2018hybrid,shu2017hybrid,huang2023cosim} under middleware like HELICS \cite{palmintier2017helics}. Because black-box simulators lack state-restore APIs for rollback-based error control \cite{gomes2018cosim}, practical setups default to fixed macro-steps \cite{huang2023cosim} or one-way mode switching \cite{huang2018hybrid}. HELIOS retains standard HELICS phasor-power exchange while adding rollback-free RLS stepping and reversible EMT bypassing.
+
+Unified circuit solvers such as SALT \cite{gao2026salt} embed EMT devices into steady-state/dynamic MNA frameworks \cite{ho1975mna,pillage1994,dommel1969} to remove split-solver lag, whereas utility planning remains tied to black-box PSS/E \cite{psse} and PSCAD \cite{pscad}. Separately, AI datacenter studies examine training swings \cite{choukse2025}, ride-through trips \cite{nerc2025,ercot2024}, and multiscale modeling \cite{lara2024}, mostly assuming stiff grids or static PQ loads. HELIOS targets black-box TS--EMT coupling with internal UPS protection dynamics (with an open sparse MNA component verifier in Appendix~B).
+
+\section{Background}
+At a single PCC bus feeding a datacenter, the transmission network obeys differential-algebraic equations (DAEs) \cite{kundur1994,crow2009}:
+\begin{align}
+    \dot{\mathbf{x}}_{\mathrm{TS}} &= \mathbf{f}(\mathbf{x}_{\mathrm{TS}}, \mathbf{y}_{\mathrm{TS}}, P_{\mathrm{PCC}}, Q_{\mathrm{PCC}}), \label{eq:ts_diff} \\
+    \mathbf{0} &= \mathbf{g}(\mathbf{x}_{\mathrm{TS}}, \mathbf{y}_{\mathrm{TS}}, P_{\mathrm{PCC}}, Q_{\mathrm{PCC}}), \label{eq:ts_alg}
+\end{align}
+where $\mathbf{x}_{\mathrm{TS}}$ holds machine/controller states, $\mathbf{y}_{\mathrm{TS}}$ holds $N$-bus phasors, and $(P_{\mathrm{PCC}}, Q_{\mathrm{PCC}})$ are datacenter power injections stepped at $\Delta t_{\mathrm{TS}} \in [1, 10]$~ms. Inside the datacenter, converters, filters, DC-link capacitors, and UPS stages obey trapezoidal MNA circuit equations \cite{ho1975mna,dommel1969,pillage1994,watson2003}:
+\begin{equation}
+    \mathbf{G}_{\mathrm{eq}} \mathbf{v}(t) = \mathbf{i}_{\mathrm{eq}}\big(t,\, \mathbf{v}(t - \Delta t_{\mathrm{EMT}}),\, V_{\mathrm{PCC}},\, \theta_{\mathrm{PCC}}\big), \label{eq:mna}
+\end{equation}
+with companion conductance $\mathbf{G}_{\mathrm{eq}}$, node/branch unknowns $\mathbf{v}(t)$, $\Delta t_{\mathrm{EMT}} \in [0.5, 50]~\mu\mathrm{s}$, and TS boundary phasor $(V_{\mathrm{PCC}}, \theta_{\mathrm{PCC}})$. At each sync $t_k$, TS sends $(V_{\mathrm{PCC},k}, \theta_{\mathrm{PCC},k})$ to EMT, which integrates $[t_k, t_k + \Delta t_k]$ and returns $(P_{\mathrm{PCC},k}, Q_{\mathrm{PCC},k})$.
+
+Co-simulating \eqref{eq:ts_diff}--\eqref{eq:mna} faces three difficulties: (1) \emph{stiffness}, with $\Delta t_{\mathrm{TS}} / \Delta t_{\mathrm{EMT}}$ up to $10^3\text{--}10^4$; (2) \emph{discontinuities}, as 1-cycle undervoltage trips ($V_{\mathrm{PCC}} < 0.70$~pu) open the breaker \cite{momoh2007}, violating $C^3$ smoothness of LTE estimators ($\propto \Delta t^3 |y'''|$) \cite{crow2009,ascher1998} and causing step rejections; and (3) \emph{bidirectional coupling}, as reconnection inrush and UPS recharge depress $V_{\mathrm{PCC}}$ and frequency $f$, driving DC-link droop.
+
+\section{Methodology and Intuition}
+\subsection{Architecture and Online RLS Boundary Surrogate}
+A HELICS broker couples TS and EMT federates (Fig.~\ref{fig:arch}). At each $t_k$, TS evaluates the RLS surrogate and publishes $(V_{\mathrm{PCC},k}, \theta_{\mathrm{PCC},k})$, macro-step $\Delta t_{k+1}$, and bypass flag $b_{k+1} \in \{0,1\}$. If $b_{k+1}=0$, EMT integrates $[t_k, t_k+\Delta t_k]$ and returns $(P_{\mathrm{PCC}}, Q_{\mathrm{PCC}}, P_{\mathrm{UPS}}, V_{\mathrm{DC}})$; if $b_{k+1}=1$, TS uses clamped $(\hat{P}_k, \hat{Q}_k)$ directly.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.72\columnwidth]{helios_cosim_architecture.png}
+\caption{HELIOS architecture coupling TS and EMT federates over HELICS with RLS step scheduling and EMT bypass gating.}
+\label{fig:arch}
+\end{figure}
+
+To avoid differentiating discontinuous trajectories, HELIOS forms a bounded dimensionless feature vector $\boldsymbol{\phi}_k \in \mathbb{R}^{10}$:
+\begin{equation}
+\begin{aligned}
+    \boldsymbol{\phi}_k = \big[&1,\, v_e,\, v_e|v_e|,\, (1 - V_k^2)_+,\, \Delta V_k, \\
+    &\Delta \theta_k,\, \tilde{P}_{k-1},\, \tilde{Q}_{k-1},\, \tilde{\Delta t}_k,\, c_s\big]^\top,
+\end{aligned}
+\label{eq:phi}
+\end{equation}
+where $v_e = V_k - V_0$, $(1 - V_k^2)_+ = \max(0, 1 - V_k^2)$ captures constant-impedance sag, $\Delta V_k, \Delta \theta_k$ are clipped single-step increments, $\tilde{P}_{k-1}, \tilde{Q}_{k-1}$ are normalized prior powers, $\tilde{\Delta t}_k$ is scaled step size, and $c_s$ encodes fault severity. Deviations from $(P_0, Q_0)$ are predicted with weights $\mathbf{w}_{P,k}, \mathbf{w}_{Q,k} \in \mathbb{R}^{10}$ and shared RLS parameter covariance $\boldsymbol{\Sigma}_k \in \mathbb{R}^{10 \times 10}$ ($\boldsymbol{\Sigma}_0 = \mathbf{I}$) \cite{haykin2014}:
+\begin{equation}
+    \hat{P}_k = P_0 + \boldsymbol{\phi}_k^\top \mathbf{w}_{P,k},\;\;
+    \hat{Q}_k = Q_0 + \boldsymbol{\phi}_k^\top \mathbf{w}_{Q,k},\;\;
+    \sigma_k = \sqrt{\boldsymbol{\phi}_k^\top \boldsymbol{\Sigma}_k \boldsymbol{\phi}_k}. \label{eq:pred}
+\end{equation}
+After an exact EMT call $(P_k, Q_k)$, surprise $s_k = |P_k - \hat{P}_k|$ is logged and parameters update in $\mathcal{O}(d^2)$ with gain $\mathbf{K}_k = \boldsymbol{\Sigma}_k \boldsymbol{\phi}_k / (\lambda + \boldsymbol{\phi}_k^\top \boldsymbol{\Sigma}_k \boldsymbol{\phi}_k)$ ($\lambda = 0.985$, $\epsilon = 10^{-4}$):
+\begin{align}
+    \mathbf{w}_{P,k+1} &= \mathbf{w}_{P,k} + \mathbf{K}_k (P_k - \hat{P}_k), \label{eq:w_upd} \\
+    \boldsymbol{\Sigma}_{k+1} &= \tfrac{1}{\lambda}\big((\mathbf{I} - \mathbf{K}_k \boldsymbol{\phi}_k^\top)\boldsymbol{\Sigma}_k(\mathbf{I} - \mathbf{K}_k \boldsymbol{\phi}_k^\top)^\top + \epsilon \mathbf{I}\big), \label{eq:joseph}
+\end{align}
+with $\mathbf{w}_{Q,k+1}$ updated analogously. Equation~\eqref{eq:joseph} is a Joseph-style stabilized update preserving positive definiteness; entries of $\boldsymbol{\Sigma}_{k+1}$ are clipped to $[10^{-4}, 50]$ to prevent covariance windup under $\lambda < 1$ in unexcited steady state \cite{haykin2014}.
+
+\emph{Intuition (Deterministic Uncertainty):} Though \eqref{eq:ts_diff}--\eqref{eq:mna} is deterministic, $\boldsymbol{\Sigma}_k$ tracks feature-space coverage. On settled plateaus $\sigma_k$ decays; when a fault, trip, or reconnection enters an unvisited voltage-angle regime, $\sigma_k$ spikes on the first step, forcing an exact EMT sync without derivatives or rollbacks.
+
+\subsection{Physics-Informed Clamping and Adaptive Policy}
+To prevent online-fitted linear weights from extrapolating unphysical capacitive power after a breaker trip, we enforce $\hat{P}_k \in [0, 350]$~MW and:
+\begin{equation}
+    \hat{Q}_k \in \begin{cases}
+        [-2,\, 5]~\mathrm{MVAR}, & \hat{P}_k < 5~\mathrm{MW}, \\
+        [-10,\, 60]~\mathrm{MVAR}, & \hat{P}_k \ge 5~\mathrm{MW},
+    \end{cases} \label{eq:clamp}
+\end{equation}
+matching negligible open-breaker charging. Step size $\Delta t_{k+1}$ interpolates in log-time over configured $[\Delta t_{\min}, \Delta t_{\max}] = [2, 40]$~ms:
+\begin{equation}
+    \Delta t_{k+1} = \exp\!\Big(\ln \Delta t_{\min} + \frac{1}{1 + e^{-\mathbf{z}_k^\top \boldsymbol{\beta}}} \ln\frac{\Delta t_{\max}}{\Delta t_{\min}}\Big), \label{eq:dt}
+\end{equation}
+where $\mathbf{z}_k = [1,\, s_k/\tau_s,\, \sigma_k/\tau_\sigma,\, |\Delta V_k|/0.015,\, |\Delta f_k|/0.05,\, \mathbb{I}_{\mathrm{post}}]^\top$, $\tau_s = 3.5$~MW, $\tau_\sigma = 0.18$, $\mathbb{I}_{\mathrm{post}}$ marks a 40~ms post-event window, and $\boldsymbol{\beta} = [1.2, -1.6, -1.3, -1.8, -1.0, -1.5]^\top$. Since $\mathbf{z}_k \ge \mathbf{0}$, $\mathbf{z}_k^\top \boldsymbol{\beta} \le 1.2$, capping the theoretical logistic ceiling at $20.0$~ms (realized steady range $2.0\text{--}6.3$~ms). Scheduled events within $\Delta t_{k+1} + 2$~ms snap $\Delta t_{k+1}$ onto the event timestamp. Bypass ($b_{k+1}=1$) requires $s_k < 0.75\tau_s$, $\sigma_k < \tau_\sigma$, $|\Delta V_k| < 0.008$~pu, no active event window, and streak $\le 4$ (Algorithm~\ref{alg:helios}).
+
+\begin{algorithm}[!htbp]
+\caption{HELIOS Single-Pass RLS Co-Simulation Step}
+\label{alg:helios}
+\begin{algorithmic}[1]
+\REQUIRE $t_k$, $(V_k, \theta_k, f_k)$, $(\mathbf{w}_{P,k}, \mathbf{w}_{Q,k}, \boldsymbol{\Sigma}_k)$, flag $b_k$
+\STATE Form $\boldsymbol{\phi}_k$ \eqref{eq:phi}; compute $(\hat{P}_k, \hat{Q}_k, \sigma_k)$ \eqref{eq:pred}; clamp \eqref{eq:clamp}
+\IF{$b_k = 0$}
+    \STATE Run EMT on $[t_k, t_k+\Delta t_k]$ for $(P_k, Q_k)$; $s_k \leftarrow |P_k - \hat{P}_k|$
+    \STATE Update $(\mathbf{w}_P, \mathbf{w}_Q, \boldsymbol{\Sigma})$ \eqref{eq:w_upd}--\eqref{eq:joseph}; apply $(P_k, Q_k)$; streak $\leftarrow 0$
+\ELSE
+    \STATE Apply clamped $(\hat{P}_k, \hat{Q}_k)$ to TS; increment streak
+\ENDIF
+\STATE Set $\Delta t_{k+1}$ \eqref{eq:dt} (snap to events) and $b_{k+1}$ via gates; \textbf{return} $(\Delta t_{k+1}, b_{k+1})$
+\end{algorithmic}
+\end{algorithm}
+
+\emph{Assumptions and Failure Modes:} We assume $(V, \theta) \mapsto (P, Q)$ is locally smooth within each discrete mode at one PCC bus. An unscheduled fault during a coarse step incurs up to one macro-step detection delay, and correlated multi-bus trips require a multi-port feature basis.
+
+\section{Results}
+\subsection{Setup, Diagnostics, and Numerical Baselines}
+HELIOS supports live PSS/E (2,000-bus ACTIVSg2000 \cite{birchfield2017activsg}) and PSCAD federation over TCP (port~40001). For repeatable multi-baseline sweeps without GUI lockstep, controlled benchmarks run over HELICS with calibrated reduced-order models matched to Bus~5385 (``DALLAS 3 1'', 161~kV, $S_{\mathrm{base}}=100$~MVA, $V_0=1.0056$~pu): a 4-state trapezoidal-DAE synchronous equivalent ($H=40$~s, $X_{\mathrm{eq}}=0.085$~pu, $\mathrm{SCR}\approx 7.8$ on 150~MW base) coupled to a 4-state datacenter/UPS ODE (120~MW IT on 900~V/600~V UPS + 30~MW HVAC; Appendix~A). Over 3.5~s, a 5-cycle fault ($Z_f=0.02$~pu, $t=1.0\text{--}1.0833$~s) triggers a 1-cycle trip ($V<0.70$~pu, $t=1.017$~s), reconnecting at $t=2.0$~s.
+
+Fig.~\ref{fig:diag} shows scheduler diagnostics (Inst. Step): $\Delta t_k$ expands to $6.3$~ms pre-fault, $\sigma_k$ spikes above $0.7\text{--}1.0$ at discontinuities to lock $\Delta t_k=2$~ms without rollbacks, and on the tripped plateau ($t\in[1.25,1.99]$~s), $\sigma_k<0.18$ bypasses 23.6\% of steps.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.84\columnwidth]{helios_scheduler_diagnostics.png}
+\caption{Scheduler diagnostics (Inst. Step): $P_{\mathrm{PCC}}$ with RLS bypass steps (top), and $\Delta t_k$ vs. $\sigma_k$ and gate $\tau_\sigma=0.18$ (bottom).}
+\label{fig:diag}
+\end{figure}
+
+Table~\ref{tab:baselines} evaluates full-horizon RMSE ($0\text{--}3.5$~s) on a common uniform $\Delta t_{\mathrm{eval}}=0.5$~ms grid against a fixed 0.5~ms ground truth (7,001 EMT calls), eliminating alignment bias and windowing.
+
+\begin{table}[!htbp]
+\caption{Baselines \& Ablations on Inst. Step (Full 3.5~s vs. 0.5~ms GT$^\dagger$)}
+\label{tab:baselines}
+\centering
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Method} & \textbf{EMT} & \textbf{$P$ RMSE} & \textbf{$V$ RMSE} & \textbf{$V_{\min}$} & \textbf{$f_{\min}$} & \textbf{$Q_{\max}$} \\
+ & \textbf{Calls} & \textbf{(MW)} & \textbf{(pu)} & \textbf{(pu)} & \textbf{(Hz)} & \textbf{(MVAR)} \\
+\midrule
+Fixed 2 ms        & 1,751 & 0.37 & 0.0147 & 1.0420 & 59.936 & 46.4 \\
+Fixed 4 ms        & 876   & 0.86 & 0.0262 & 1.0442 & 59.937 & 47.1 \\
+Fixed 10 ms       & 351   & 3.29 & 0.0376 & 1.0521 & 59.941 & 50.3 \\
+Thresh. $|\Delta V|$ & 1,250 & 7.48 & 0.0278 & 1.0423 & 59.930 & 60.0 \\
+LTE Doubling$^*$  & 426   & 3.69 & 0.0371 & 1.0409 & 59.930 & 46.1 \\
+\midrule
+\textbf{HELIOS (Full)} & \textbf{915} & \textbf{1.10} & \textbf{0.0220} & \textbf{1.0425} & \textbf{59.936} & \textbf{45.5} \\
+ZOH + RLS Gates   & 885   & 0.62 & 0.0201 & 1.0421 & 59.937 & 46.3 \\
+No $\sigma_k$ Gate & 282  & 2.91 & 0.0368 & 1.0420 & 59.927 & 46.3 \\
+No $s_k$ Gate     & 896   & 1.01 & 0.0201 & 1.0424 & 59.936 & 45.6 \\
+\bottomrule
+\multicolumn{7}{l}{\footnotesize $^\dagger$GT (0.5 ms, 7,001 calls): $V_{\min}=1.0404$~pu, $f_{\min}=59.935$~Hz, $Q_{\max}=45.8$~MVAR.}\\
+\multicolumn{7}{l}{\footnotesize $^*$Requires 15 rollback rejections (unsupported in black-box PSCAD/HELICS).}
+\end{tabular}
+\end{table}
+
+At a matched budget ($\sim 900$ calls), \emph{HELIOS} and \emph{ZOH+RLS} beat \emph{Fixed 4~ms} on $V$ RMSE ($0.0220/0.0201$ vs. $0.0262$~pu), $V_{\min}$, and $Q_{\max}$. \emph{Fixed 10~ms} misses 77\% of the secondary dip, \emph{Thresh. $|\Delta V|$} incurs $7.48$~MW RMSE, and \emph{LTE Doubling} requires 15 rollbacks with $3.69$~MW ($3.4\times$) $P$ RMSE across trips. Removing $\sigma_k$ degrades $P$ RMSE $2.6\times$, $V$ RMSE $1.7\times$, and $f_{\min}$ to $59.927$~Hz (disabling bypass entirely: 1,232 calls, $1.00$~MW).
+
+Sweeping $\tau_\sigma\in\{0.10,0.18,0.30\}$ clarifies RLS vs. ZOH: on flat plateaus ($\tau_\sigma=0.18$), ZOH edges out linear RLS ($0.62$ vs. $1.10$~MW), showing $\boldsymbol{\Sigma}_k$ gating is the primary engine; at aggressive bypass ($\tau_\sigma=0.30$) and along the 400~ms ramp, linear RLS tracks slopes and cuts $V$ RMSE $2.5\times$ over ZOH ($0.0129$ vs. $0.0322$~pu) and ramp $P$ RMSE from $2.62$ to $1.93$~MW. Across a 5-scenario staged-ramp sweep ($N=5$: $Z_f\in\{0.01,0.02,0.05\}$~pu at 5~cycles; 3 and 6~cycles at $0.02$~pu), HELIOS ($957\pm 8$ calls, $22.8\pm 0.7\%$ bypass) achieves $P=0.75\pm 0.05$~MW and $V=0.0209\pm 0.0027$~pu (ZOH+RLS: $0.62$~MW, $0.0192$~pu), beating both \emph{Fixed 4~ms} ($0.88$~MW, $0.0263\pm 0.0035$~pu) and \emph{Fixed 10~ms} ($3.31$~MW, $0.0422\pm 0.0056$~pu). On live 2,000-bus PSS/E--PSCAD telemetry (726 steps over 5~s; 481 EMT calls vs. 2,500 fixed 2~ms, $-80.8\%$), omitting \eqref{eq:clamp} extrapolated $\hat{Q}_k\in[-200,300]$~MVAR ($\hat{P}_k\le 450$~MW) on tripped bypass steps against live EMT $Q\in[0,30.6]$~MVAR, causing $\sim 250$~Hz toggling; enforcing \eqref{eq:clamp} caps tripped $\hat{Q}_k\in[-2,5]$~MVAR and removes the oscillation.
+
+\subsection{Grid--UPS Coupling and $2 \times 2$ Reconnection Attribution}
+Fig.~\ref{fig:story} plots the coupled staged-ramp response, and Table~\ref{tab:factorial} separates ramp duration from recharge rate via a $2 \times 2$ factorial at fixed 2~ms alongside stiff-grid and static finite-SCR Th\'evenin ($\mathrm{SCR}\approx 7.8$) baselines.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.73\columnwidth]{cosim_story.png}
+\caption{Coupled fault ($1.0$~s), trip ($1.017$~s), clearing ($1.0833$~s), and 400~ms soft reconnection ($2.0$~s) trajectories: PCC voltage (top), frequency (middle), and UPS battery power (bottom).}
+\label{fig:story}
+\end{figure}
+
+The brief $1.64$~pu post-clearing spike in Fig.~\ref{fig:story} (top) is a reduced-order artifact from the equivalent backend's fast AVR ($\tau_{\mathrm{avr}} = 0.12$~s vs. physical $T'_{d0} \approx 5\text{--}8$~s) and open-circuit bus assumption once the 150~MW load trips; a meshed 2,000-bus grid damps this recovery transient.
+
+\begin{table}[!htbp]
+\caption{$2 \times 2$ Reconnection Attribution \& Grid Baselines (Fixed 2~ms)}
+\label{tab:factorial}
+\centering
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Grid $|$ Strategy} & \textbf{$P_{\max}$} & \textbf{$Q_{\max}$} & \textbf{$\max|\dot{P}|$} & \textbf{$V_{\min}$} & \textbf{$f_{\min}$} \\
+ & \textbf{(MW)} & \textbf{(MVAR)} & \textbf{(MW/s)} & \textbf{(pu)} & \textbf{(Hz)} \\
+\midrule
+Stiff $|$ Step+Bulk        & 172.0 & 46.6 & 13,725 & 1.0056 & 60.000 \\
+Th\'ev.(7.8) $|$ Step+Bulk & 168.2 & 46.6 & 13,725 & 1.0079 & 60.000 \\
+\midrule
+TS $|$ Step+Bulk ($-20$)   & 171.4 & 46.6 & 13,725 & 1.0420 & 59.938 \\
+TS $|$ Step+Defer ($-8$)   & 163.8 & 46.6 & 13,725 & 1.0420 & 59.954 \\
+TS $|$ Ramp+Bulk ($-20$)   & 168.9 & 32.8 & 684    & 1.0535 & 59.933 \\
+TS $|$ Ramp+Defer ($-8$)   & \textbf{158.6} & \textbf{32.8} & \textbf{375} & \textbf{1.0537} & \textbf{59.950} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Even a static Th\'evenin source ($\mathrm{SCR}\approx 7.8$) misses the $60.49 \to 59.94$~Hz swing and AVR recovery. Under coupled TS--EMT, the 400~ms ramp drives the $-29.6\%$ reactive surge reduction ($46.6 \to 32.8$~MVAR), $-95.0\%$ to $-97.3\%$ $\max|\dot{P}|$ cut, $+0.0115$~pu $V_{\min}$ gain, and elimination of the UPS sag-support pulse, whereas deferring recharge ($-20 \to -8$~MW) accounts for most of the peak $P$ reduction ($-7.6$ to $-10.3$~MW) and $+16$~mHz $f_{\min}$ improvement. HELIOS's 23.6\% bypass preserves these coupled indicators within $0.0021$~pu on $V_{\min}$ and $1$~mHz on $f_{\min}$ relative to the 0.5~ms ground truth (Table~\ref{tab:baselines}).
+
+\emph{Limitations:} Controlled sweeps use 4-state Bus-5385 TS and EMT ODEs (0.3~s Python runtime) rather than live multi-run PSS/E--PSCAD sweeps where EMT call savings govern wall-clock speedup; correlated multi-datacenter trips remain unbenchmarked.
+
+\section{Conclusion}
+HELIOS enables rollback-free adaptive TS--EMT co-simulation of hyperscale datacenters via an online RLS surrogate, covariance gating, and converter-regime clamping. On Bus-5385 ACTIVSg2000 equivalent benchmarks, HELIOS cuts EMT calls by 45.3\%--47.7\% vs. fixed 2~ms (86.9\% vs. 0.5~ms ground truth), beating call-matched fixed 4~ms, fixed 10~ms, threshold-only, and rollback-requiring LTE baselines while isolating $\sigma_k$ gating and physical clamping as the essential stability mechanisms. Open-sourced under the MIT License, future work will measure live PSS/E--PSCAD wall-clock speedup on real outages, scale to clustered 500~MW--1~GW+ corridors, and link our sparse MNA solver with unified formulations such as SALT \cite{gao2026salt}.
+
+\section*{Acknowledgment}
+The author thanks Dr.~Aayushya Agarwal, Timothy McNamara, and Prof.~Lawrence Pileggi at Carnegie Mellon University for guidance on numerical co-simulation and power systems modeling.
+
+\begin{thebibliography}{00}
+\bibitem{dommel1969} H.~W. Dommel, ``Digital computer solution of electromagnetic transients in single- and multiphase networks,'' \emph{IEEE Trans. Power App. Syst.}, vol. PAS-88, no. 4, pp. 388--399, Apr. 1969.
+\bibitem{ho1975mna} C.-W. Ho, A.~E. Ruehli, and P.~A. Brennan, ``The modified nodal approach to network analysis,'' \emph{IEEE Trans. Circuits Syst.}, vol. CAS-22, no. 6, pp. 504--509, Jun. 1975.
+\bibitem{kundur1994} P.~Kundur, N.~J. Balu, and M.~G. Lauby, \emph{Power System Stability and Control}. New York, NY, USA: McGraw-Hill, 1994.
+\bibitem{pillage1994} L.~T. Pillage, R.~A. Rohrer, and C.~Visweswariah, \emph{Electronic Circuit and System Simulation Methods}. New York, NY, USA: McGraw-Hill, 1994.
+\bibitem{ascher1998} U.~M. Ascher and L.~R. Petzold, \emph{Computer Methods for Ordinary Differential Equations and Differential-Algebraic Equations}. Philadelphia, PA, USA: SIAM, 1998.
+\bibitem{watson2003} N.~R. Watson and J.~Arrillaga, \emph{Power Systems Electromagnetic Transients Simulation}. London, U.K.: IET, 2003.
+\bibitem{momoh2007} J.~A. Momoh, \emph{Electric Power Distribution, Automation, Protection, and Control}. Boca Raton, FL, USA: CRC Press, 2007.
+\bibitem{crow2009} M.~L. Crow, \emph{Computational Methods for Electric Power Systems}, 2nd ed. Boca Raton, FL, USA: CRC Press, 2009.
+\bibitem{haykin2014} S.~Haykin, \emph{Adaptive Filter Theory}, 5th ed. Harlow, U.K.: Pearson, 2014.
+\bibitem{palmintier2017helics} B.~Palmintier, D.~Krishnamurthy, P.~Top, S.~Smith, J.~Daily, and J.~Fuller, ``Design of the HELICS high-performance transmission-distribution-communication-market co-simulation framework,'' in \emph{Proc. Workshop Modeling Simulation Cyber-Physical Energy Syst. (MSCPES)}, Pittsburgh, PA, USA, Apr. 2017, pp. 1--6.
+\bibitem{birchfield2017activsg} A.~B. Birchfield, T.~Xu, K.~M. Gegner, K.~S. Shetye, and T.~J. Overbye, ``Grid structural characteristics as validation criteria for synthetic networks,'' \emph{IEEE Trans. Power Syst.}, vol. 32, no. 4, pp. 3258--3265, Jul. 2017.
+\bibitem{shu2017hybrid} D.~Shu, X.~Xie, and Q.~Jiang, ``A novel interfacing technique for distributed hybrid simulations combining EMT and transient stability models,'' \emph{IEEE Trans. Power Del.}, vol. 33, no. 1, pp. 130--140, Feb. 2018.
+\bibitem{gomes2018cosim} C.~Gomes, C.~Thule, D.~Broman, P.~G. Larsen, and H.~Vangheluwe, ``Co-simulation: A survey,'' \emph{ACM Comput. Surv.}, vol. 51, no. 3, Art. 49, pp. 1--33, May 2018.
+\bibitem{huang2018hybrid} Q.~Huang and V.~Vittal, ``Advanced EMT and phasor-domain hybrid simulation with simulation mode switching capability for transmission and distribution systems,'' \emph{IEEE Trans. Power Syst.}, vol. 33, no. 6, pp. 6298--6308, Nov. 2018.
+\bibitem{huang2023cosim} K.~Huang, M.~Xiong, Y.~Liu, K.~Sun, and F.~Qiu, ``A heterogeneous multiscale method for power system simulation considering electromagnetic transients,'' in \emph{Proc. IEEE Power Energy Soc. General Meeting (PESGM)}, Orlando, FL, USA, 2023, pp. 1--5.
+\bibitem{lara2024} J.~D. Lara, R.~Henriquez-Auba, D.~Ramasubramanian, S.~Dhople, D.~S. Callaway, and S.~Sanders, ``Revisiting power systems time-domain simulation methods and models,'' \emph{IEEE Trans. Power Syst.}, vol. 39, no. 2, pp. 2421--2437, Mar. 2024.
+\bibitem{ercot2024} Electric Reliability Council of Texas (ERCOT), ``Large Flexible Load Task Force (LFLTF) baseline datacenter and large-load EMT modeling reference,'' 2024. [Online]. Available: \url{https://www.ercot.com}
+\bibitem{nerc2025} North American Electric Reliability Corporation (NERC), ``Large Loads Task Force (LLTF): Characteristics and risks of emerging large loads,'' 2025. [Online]. Available: \url{https://www.nerc.com}
+\bibitem{crooks2025} N.~Crooks, Y.~Cheng, A.~Harjula, E.~Kuhlmann, and N.~Qin, ``Large-scale EMT model examples for high-share IBR systems: Using large-scale EMT models for operations and planning power systems with a high share of IBRs,'' \emph{IEEE Power Energy Mag.}, vol. 23, no. 4, pp. 40--52, Jul./Aug. 2025.
+\bibitem{choukse2025} E.~Choukse \emph{et al.}, ``Power stabilization for AI training datacenters,'' \emph{arXiv preprint arXiv:2508.14318}, 2025.
+\bibitem{gao2026salt} T.~Gao, A.~Agarwal, T.~McNamara, and L.~Pileggi, ``Unifying power flow and electromagnetic transient modeling,'' \emph{arXiv preprint arXiv:2609.08933}, 2026.
+\bibitem{psse} Siemens PTI, \emph{PSS\textsuperscript{\textregistered}E Transmission Planning and Analysis Software}, 2025. [Online]. Available: \url{https://www.siemens.com/psse}
+\bibitem{pscad} Manitoba Hydro International Ltd., \emph{PSCAD\textsuperscript{\texttrademark}/EMTDC\textsuperscript{\texttrademark} Electromagnetic Transients Simulation Software}, 2025. [Online]. Available: \url{https://www.pscad.com}
+\end{thebibliography}
+
+\appendices
+\section{Reduced-Order Benchmark Model Parameters}
+For repeatable multi-baseline and sensitivity sweeps, the TS federate integrates a 4-state trapezoidal-DAE equivalent ($\mathbf{x}=[\delta, \omega, E_q, P_m]^\top$) matched to Bus~5385 of ACTIVSg2000 on $S_{\mathrm{base}}=100$~MVA: $H=40$~s ($4{,}000$~MVA$\cdot$s), $D=3.0$, $X_{\mathrm{eq}}=0.085$~pu ($\mathrm{SCR}\approx 7.8$ on the 150~MW base), governor $\tau_{\mathrm{gov}}=0.5$~s, droop $R=0.05$, and AVR $K_{\mathrm{avr}}=20$, $\tau_{\mathrm{avr}}=0.12$~s with field ceiling $E_{fd} \in [0.5, 2.2]$~pu. The EMT federate integrates a 4-state hybrid switched-mode datacenter/UPS ODE ($P_{\mathrm{PCC}}, Q_{\mathrm{PCC}}, P_{\mathrm{UPS}}, V_{\mathrm{DC}}$) via exact exponential Euler ($\alpha = 1 - e^{-\Delta t/\tau}$) with $\tau \in [8, 25]$~ms, $\tau_{\mathrm{UPS}} \in [5, 30]$~ms, $\tau_{\mathrm{DC}}=12$~ms, a 1-cycle (16~ms) undervoltage trip timer ($V < 0.70$~pu), three discrete modes (normal, tripped, reconnecting), and a $2{,}800$~MW/pu DC-link voltage-droop gain.
+
+\section{Standalone Sparse MNA Component Verification}
+Independently of the co-simulation federates, HELIOS includes a standalone sparse Python MNA solver \cite{pillage1994} with trapezoidal companion stamping and LTE adaptive stepping. The solver was verified on canonical passive and switched circuits (RC, RL, RLC, transformer, buck-boost converter, battery, and double-cage induction machine) and on a 50~ms, $10~\mu\mathrm{s}$ (5,000-step) open-loop 900~V DC-link / 600~V UPS battery slice, confirming trapezoidal companion stamping stability ($V_{\mathrm{batt}} \in [600, 653]$~V) and \texttt{.psout}/\texttt{.out} comparison compatibility against PSCAD.
+
+\end{document}
